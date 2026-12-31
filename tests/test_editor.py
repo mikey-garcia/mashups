@@ -143,3 +143,97 @@ def test_qt_editor_drag_split_undo_import(tmp_path):
     window.grab().save(str(tmp_path/"editor.png"))
     window.close()
     app.processEvents()
+
+
+def test_import_link_uses_existing_downloader(tmp_path, monkeypatch):
+    path = tone(tmp_path/"authorized.wav")
+    calls = []
+    def download(url, dest):
+        calls.append((url, dest))
+        return Song(path, "Imported audio")
+    monkeypatch.setattr(session, "download", download)
+    statuses = []
+    project, waves = session.import_link("https://example.test/own-audio",tmp_path,statuses.append)
+    assert calls == [("https://example.test/own-audio", tmp_path/"sources")]
+    assert project.songs[0].title == "Imported audio"
+    assert project.clips[0].source == path
+    assert waves[path].duration == 2.
+    assert len(statuses) == 2
+    with pytest.raises(ValueError):
+        session.import_link("file:///somewhere", tmp_path, statuses.append)
+    assert len(calls)==1
+
+
+@pytest.mark.parametrize("keep", ["vocals", "instrumental"])
+def test_isolate_one_stem(tmp_path, monkeypatch, keep):
+    source = tone(tmp_path/"full.wav")
+    stems = {name: tone(tmp_path/(name+".wav")) for name in ("vocals","instrumental")}
+    from desktop.analysis import stems as adapter
+    monkeypatch.setattr(adapter, "separate", lambda *args, **kwargs: stems)
+    p = Project("mix", songs=[Song(source, "Song")], clips=[Clip(source,start=3)])
+    result = session.separate_track(p,0,tmp_path,False,"cpu",lambda _:None,keep=keep)
+    assert [c.source for c in result.clips] == [stems[keep]]
+    assert result.clips[0].start == 3
+    assert result.songs[0].path == source
+    assert result.songs[0].stems == stems
+
+
+def test_qt_link_menu_and_friendly_controls(tmp_path, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
+    from desktop.ui.app import MainWindow
+    from desktop.ui.dialogs import LinkImportDialog, AudioSettingsDialog, SeparationDialog
+    from desktop.ui.theme import apply_theme
+    app = QApplication.instance() or QApplication([])
+    apply_theme(app)
+    window = MainWindow(tmp_path/"work")
+    window.show()
+    assert window.canvas.currentWidget() is window.empty
+    assert {a.text() for a in window.import_menu.actions()}=={"Audio files…","Import from link…"}
+    dialog = LinkImportDialog(window)
+    dialog.url.setText("file:///wrong")
+    dialog.permission.setChecked(True)
+    assert not dialog.confirm.isEnabled()
+    dialog.url.setText("https://example.test/my-own-audio")
+    dialog.permission.setChecked(False)
+    assert not dialog.confirm.isEnabled()
+    dialog.permission.setChecked(True)
+    assert dialog.confirm.isEnabled()
+    dialog.accept()
+    assert dialog.value()=="https://example.test/my-own-audio"
+
+    downloaded = tone(tmp_path/"download.wav")
+    monkeypatch.setattr(session, "download", lambda url, dest: Song(downloaded,"My audio"))
+    window.import_link(dialog.value())
+    for _ in range(400):
+        if not window.job: break
+        QTest.qWait(25)
+    assert not window.job and len(window.project.clips)==1
+    assert window.canvas.currentWidget() is window.view
+    assert window.clip_label.text() == "My audio"
+    assert window.separate_button.isVisible()
+    assert window.fields["stretch"].value() == 100
+    window.sliders["stretch"].setValue(125)
+    assert window.project.clips[0].stretch == pytest.approx(.8)
+    assert window.fields["stretch"].value() == 125
+    assert window.fields["stretch"].suffix() == " %"
+    window.undo()
+    assert window.project.clips[0].stretch == 1
+    window.select(0)
+    window.fields["stretch"].setValue(80)
+    window.change_field("stretch")
+    assert window.project.clips[0].stretch == pytest.approx(1.25)
+    assert window.sliders["stretch"].value() == 80
+    settings = AudioSettingsDialog("rubberband","cpu",window)
+    assert settings.values() == ("rubberband","cpu")
+    settings.quality.setCurrentIndex(1)
+    assert settings.values()[0] == "atempo"
+    choice = SeparationDialog("My audio",window)
+    choice.choices["instrumental"].setChecked(True)
+    assert choice.value() == "instrumental"
+    window.path = tmp_path/"test.mashup"
+    assert window.save()
+    window.close()
+    app.processEvents()

@@ -2,6 +2,7 @@
 from copy import deepcopy
 from pathlib import Path
 import sys
+import math
 import tempfile
 import uuid
 
@@ -9,9 +10,10 @@ from PySide6.QtCore import Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QApplication, QDialog, QDoubleSpinBox, QAbstractSpinBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget,
+    QMenu, QScrollArea, QStackedWidget, QSizePolicy,
 )
 
 from desktop.editor.render import render
@@ -22,23 +24,11 @@ from desktop.ui.timeline_view import TimelineView
 from shared.models import Project
 
 
-STYLE = """
-QWidget { background: #17191d; color: #e7e9ed; font-size: 13px; }
-QMainWindow, QMenuBar { background:#202328; }
-QPushButton, QComboBox, QDoubleSpinBox, QLineEdit {
- background:#2a2e34; border:1px solid #42474f; border-radius:5px; padding:7px; }
-QPushButton:hover { background:#3b4048; }
-QPushButton:disabled { color:#72777f; background:#23262a; }
-QPushButton#accent { background:#dc8147; color:#181818; font-weight:600; border:0; }
-QPushButton#accent:disabled { background:#645044; color:#a8a4a0; }
-QLabel#heading { font-size:19px; font-weight:700; color:#f0a06a; }
-QLabel#muted { color:#a5acb6; }
-QFrame#panel { background:#202328; border:1px solid #30343b; border-radius:7px; }
-QProgressBar { border:0; background:#34383e; height:5px; }
-QProgressBar::chunk { background:#e18a50; }
-QScrollBar:horizontal, QScrollBar:vertical { background:#202328; }
-QScrollBar::handle:horizontal, QScrollBar::handle:vertical { background:#555b64; min-width:25px; min-height:25px; }
-"""
+from desktop.ui.theme import STYLE, apply_theme, CheckBox
+from desktop.ui.dialogs import (
+    AudioSettingsDialog, LinkImportDialog, SeparationDialog, heading,
+    dialog_layout, dialog_buttons,
+)
 
 
 class Job(QThread):
@@ -61,7 +51,10 @@ class ExportDialog(QDialog):
     def __init__(self, title, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Export MP3")
-        layout = QFormLayout(self)
+        layout = dialog_layout(self, 480)
+        layout.addWidget(heading("Export your mix", "hero"))
+        layout.addWidget(heading("Save a finished MP3 with your preferred title and artist.", "muted"))
+        form = QFormLayout()
         self.title = QLineEdit(title)
         self.artist = QLineEdit("Shnatty")
         self.album = QLineEdit("Mashups")
@@ -69,19 +62,30 @@ class ExportDialog(QDialog):
         self.genre = QLineEdit()
         self.comments = QLineEdit()
         self.artwork = QLineEdit()
-        for label, field in (("Title", self.title), ("Artist", self.artist), ("Album", self.album),
-                             ("Year", self.year), ("Genre", self.genre), ("Comments", self.comments)):
-            layout.addRow(label, field)
+        form.addRow("Title", self.title)
+        form.addRow("Artist", self.artist)
+        layout.addLayout(form)
+        more = QPushButton("＋  Additional metadata")
+        more.setObjectName("disclosure")
+        more.setCheckable(True)
+        layout.addWidget(more)
+        extra = QWidget()
+        extra_form = QFormLayout(extra)
+        extra_form.setContentsMargins(0, 0, 0, 0)
+        for label, field in (("Album", self.album), ("Year", self.year),
+                             ("Genre", self.genre), ("Comments", self.comments)):
+            extra_form.addRow(label, field)
         art = QHBoxLayout()
         browse = QPushButton("Browse")
         browse.clicked.connect(self.browse)
         art.addWidget(self.artwork)
         art.addWidget(browse)
-        layout.addRow("Artwork", art)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addRow(buttons)
+        extra_form.addRow("Artwork", art)
+        extra.hide()
+        more.toggled.connect(extra.setVisible)
+        more.toggled.connect(lambda on: more.setText("−  Additional metadata" if on else "＋  Additional metadata"))
+        layout.addWidget(extra)
+        dialog_buttons(self, layout, "Choose destination")
 
     def browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "Artwork", "", "Images (*.png *.jpg *.jpeg)")
@@ -98,7 +102,8 @@ class MainWindow(QMainWindow):
     def __init__(self, work_dir=None):
         super().__init__()
         self.setWindowTitle("Mashups")
-        self.resize(1240, 720)
+        self.resize(1380, 820)
+        self.setMinimumSize(980, 620)
         self.setAcceptDrops(True)
         self.project = Project("Untitled mashup", bpm=120.)
         self.waves = {}
@@ -116,6 +121,8 @@ class MainWindow(QMainWindow):
         self.setting_fields = False
         self.resetting_player = False
         self.active_index = -1
+        self.audio_engine = "rubberband"
+        self.separation_device = "cpu"
         self.player = QMediaPlayer(self)
         self.output = QAudioOutput(self)
         self.output.setVolume(.75)
@@ -130,149 +137,313 @@ class MainWindow(QMainWindow):
 
     def build_ui(self):
         central = QWidget()
+        central.setObjectName("workspace")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(14, 12, 14, 10)
-        root.setSpacing(11)
-        self.tools = QWidget()
+        root.setContentsMargins(16, 14, 16, 12)
+        root.setSpacing(12)
+
+        self.tools = QFrame()
+        self.tools.setObjectName("header")
         top = QHBoxLayout(self.tools)
-        top.setContentsMargins(0,0,0,0)
-        logo = QLabel("MASHUPS")
-        logo.setObjectName("heading")
-        top.addWidget(logo)
-        self.import_button = self.button(top,"+ Import",self.pick_files)
-        self.separate_button = self.button(top,"Separate stems",self.separate)
-        self.analyze_button = self.button(top,"Analyze",self.analyze)
-        self.device = QComboBox()
-        self.device.addItems(["CPU","CUDA"])
-        self.device.setToolTip("CUDA requires a compatible NVIDIA PyTorch installation.")
-        top.addWidget(self.device)
-        top.addStretch()
-        self.open_button = self.button(top,"Open",self.open_project)
-        self.save_button = self.button(top,"Save",self.save)
-        self.export_button = self.button(top,"Export MP3",self.export)
-        self.export_button.setObjectName("accent")
+        top.setContentsMargins(16, 12, 16, 12)
+        top.setSpacing(9)
+        brand = QLabel("MASHUPS")
+        brand.setObjectName("brand")
+        top.addWidget(brand)
+        self.project_name = QLabel()
+        self.project_name.setObjectName("projectName")
+        self.project_name.setTextFormat(Qt.TextFormat.PlainText)
+        self.project_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        top.addWidget(self.project_name, 1)
+        self.project_button = QPushButton("Project")
+        self.project_button.setObjectName("quiet")
+        self.project_menu = QMenu(self.project_button)
+        self.project_button.setMenu(self.project_menu)
+        top.addWidget(self.project_button)
+        self.import_button = QPushButton("＋  Import audio")
+        self.import_button.setMinimumWidth(153)
+        self.import_menu = QMenu(self.import_button)
+        self.import_button.setMenu(self.import_menu)
+        top.addWidget(self.import_button)
+        self.settings_button = self.button(top, "Settings", self.settings, "quiet")
+        self.save_button = self.button(top, "Save", self.save)
+        self.export_button = self.button(top, "Export MP3", self.export, "accent")
         root.addWidget(self.tools)
 
-        transport = QHBoxLayout()
-        self.play_button=self.button(transport,"▶ Play",self.toggle_play)
-        self.stop_button=self.button(transport,"■ Stop",self.stop)
-        self.clock = QLabel("00:00.00")
-        self.clock.setMinimumWidth(95)
-        transport.addWidget(self.clock)
-        self.target = QDoubleSpinBox()
-        self.target.setRange(20,300); self.target.setDecimals(2); self.target.setSuffix(" BPM")
-        self.target.setValue(120.)
-        self.target.editingFinished.connect(self.change_target)
-        transport.addWidget(QLabel("Target")); transport.addWidget(self.target)
-        self.snap=QCheckBox("Snap to beat")
-        self.snap.toggled.connect(self.set_snap)
-        transport.addWidget(self.snap)
-        transport.addStretch()
-        transport.addWidget(QLabel("Volume"))
-        volume = QSlider(Qt.Orientation.Horizontal)
-        volume.setRange(0,100); volume.setValue(75); volume.setFixedWidth(85)
-        volume.valueChanged.connect(lambda value:self.output.setVolume(value/100))
-        transport.addWidget(volume)
-        self.engine=QComboBox()
-        self.engine.addItems(["Rubber Band","Tempo only"])
-        self.engine.currentIndexChanged.connect(self.invalidate)
-        transport.addWidget(self.engine)
-        root.addLayout(transport)
+        main = QHBoxLayout()
+        main.setSpacing(12)
+        timeline_shell = QFrame()
+        timeline_shell.setObjectName("timelineShell")
+        arrangement = QVBoxLayout(timeline_shell)
+        arrangement.setContentsMargins(12, 12, 12, 10)
+        arrangement.setSpacing(10)
+        timeline_tools = QHBoxLayout()
+        timeline_tools.setSpacing(8)
+        timeline_tools.addWidget(heading("Arrangement"))
+        self.track_count = heading("", "muted")
+        timeline_tools.addWidget(self.track_count)
+        timeline_tools.addStretch()
+        self.undo_button = self.button(timeline_tools, "Undo", self.undo, "quiet")
+        self.redo_button = self.button(timeline_tools, "Redo", self.redo, "quiet")
+        self.split_button = self.button(timeline_tools, "Split", self.split)
+        self.split_button.setToolTip("Split the selected clip at the playhead (Ctrl+K)")
+        self.delete_button = self.button(timeline_tools, "Delete", self.delete, "quiet")
+        arrangement.addLayout(timeline_tools)
 
-        main=QHBoxLayout()
-        self.view=TimelineView()
+        self.canvas = QStackedWidget()
+        self.view = TimelineView()
         self.view.selected.connect(self.select)
         self.view.edit_started.connect(self.begin_edit)
         self.view.edited.connect(self.finish_edit)
         self.view.seeked.connect(self.seek)
-        main.addWidget(self.view,1)
-        self.inspector=QFrame()
+        self.canvas.addWidget(self.view)
+        self.empty = QWidget()
+        empty_layout = QVBoxLayout(self.empty)
+        empty_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.setContentsMargins(18, 16, 18, 16)
+        card = QFrame()
+        card.setObjectName("emptyCard")
+        card.setMaximumWidth(470)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(36, 38, 36, 38)
+        card_layout.setSpacing(15)
+        hero = heading("Start your mashup", "hero")
+        hero.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        card_layout.addWidget(hero)
+        description = heading("Drop two audio files here, or bring in audio from your computer or a link.", "muted")
+        description.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        card_layout.addWidget(description)
+        empty_buttons = QHBoxLayout()
+        self.button(empty_buttons, "Choose audio files", self.pick_files, "accent")
+        self.button(empty_buttons, "Import from link", self.pick_link)
+        card_layout.addLayout(empty_buttons)
+        empty_layout.addWidget(card)
+        self.canvas.addWidget(self.empty)
+        arrangement.addWidget(self.canvas, 1)
+
+        editing = QHBoxLayout()
+        editing.setSpacing(8)
+        self.target = QDoubleSpinBox()
+        self.target.setRange(20,300)
+        self.target.setDecimals(2)
+        self.target.setSuffix(" BPM")
+        self.target.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.target.setValue(120.)
+        self.target.setToolTip("The tempo of your mashup. Match individual songs to this tempo below.")
+        self.target.editingFinished.connect(self.change_target)
+        editing.addWidget(heading("Project", "muted"))
+        editing.addWidget(self.target)
+        self.snap = CheckBox("Snap to beat")
+        self.snap.setToolTip("Align clip movements and trims to the project beat grid.")
+        self.snap.toggled.connect(self.set_snap)
+        editing.addWidget(self.snap)
+        editing.addStretch()
+        editing.addWidget(heading("Zoom", "muted"))
+        self.zoom = QSlider(Qt.Orientation.Horizontal)
+        self.zoom.setRange(0, 100)
+        self.zoom.setValue(round(math.log(36) / math.log(250) * 100))
+        self.zoom.setFixedWidth(105)
+        self.zoom.valueChanged.connect(lambda v: self.view.zoom(250 ** (v / 100)))
+        editing.addWidget(self.zoom)
+        self.fit_button = self.button(editing, "Fit", self.fit)
+        arrangement.addLayout(editing)
+        main.addWidget(timeline_shell, 1)
+
+        self.inspector = QFrame()
         self.inspector.setObjectName("panel")
-        self.inspector.setFixedWidth(246)
-        side=QVBoxLayout(self.inspector)
-        title=QLabel("Clip")
-        title.setObjectName("heading")
-        side.addWidget(title)
-        self.clip_label=QLabel("Select a waveform")
-        self.clip_label.setWordWrap(True)
+        self.inspector.setFixedWidth(288)
+        outer = QVBoxLayout(self.inspector)
+        outer.setContentsMargins(14,14,14,12)
+        outer.setSpacing(12)
+        outer.addWidget(heading("Clip controls"))
+        self.inspector_stack = QStackedWidget()
+        no_selection = QWidget()
+        no_layout = QVBoxLayout(no_selection)
+        no_layout.setContentsMargins(0,0,0,0)
+        no_layout.addWidget(heading("Select a clip", "selectedTitle"))
+        no_layout.addWidget(heading("Click a waveform or track name to isolate vocals, adjust volume, pitch and speed, or edit its timing.", "muted"))
+        no_layout.addStretch()
+        self.inspector_stack.addWidget(no_selection)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("inspectorScroll")
+        scroll.viewport().setObjectName("inspectorViewport")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.inspector_content = QWidget()
+        self.inspector_content.setObjectName("inspectorContent")
+        side = QVBoxLayout(self.inspector_content)
+        side.setContentsMargins(0,0,1,4)
+        side.setSpacing(10)
+        self.clip_label = heading("", "selectedTitle")
+        self.clip_label.setMaximumHeight(75)
         side.addWidget(self.clip_label)
-        self.analysis_label=QLabel("")
-        self.analysis_label.setObjectName("muted")
-        self.analysis_label.setWordWrap(True)
+        self.analysis_label = heading("", "muted")
         side.addWidget(self.analysis_label)
-        fields=QFormLayout()
-        self.fields={}
-        for name,label,low,high,step,decimals in (
-            ("start","Position (s)",0,86400,.1,5),
-            ("offset","Source in (s)",0,86400,.1,5),
-            ("duration","Length (s)",.00001,86400,.1,5),
-            ("gain_db","Gain (dB)",-60,24,1,2),
-            ("pitch","Pitch (st)",-24,24,1,2),
-            ("stretch","Stretch",.5,2,.01,5),
+        self.separate_button = self.button(side, "Isolate vocals or instruments", self.separate, "accent")
+        self.separate_button.setToolTip("Use Demucs to separate the original song.")
+        self.analyze_button = self.button(side, "Detect tempo and key", self.analyze)
+        self.match_button = self.button(side, "Match project tempo", self.match)
+        self.match_button.setToolTip("Adjust this clip's speed to match the project BPM.")
+        side.addWidget(self.separator())
+        side.addWidget(heading("SOUND", "section"))
+
+        self.fields = {}
+        self.sliders = {}
+        for name,label,low,high,step,decimals,suffix,tip in (
+            ("gain_db","Volume",-60,24,1,1," dB","0 dB is the original volume. Lower values make the clip quieter."),
+            ("pitch","Pitch",-24,24,1,1," st","Semitones: +12 raises pitch one octave, −12 lowers it."),
+            ("stretch","Speed",50,200,1,1," %","100% is original speed. 125% is faster; 75% is slower."),
         ):
-            box=QDoubleSpinBox()
-            box.setRange(low,high); box.setDecimals(decimals); box.setSingleStep(step)
-            box.setKeyboardTracking(False)
-            box.editingFinished.connect(lambda n=name:self.change_field(n))
-            fields.addRow(label,box)
-            self.fields[name]=box
-        side.addLayout(fields)
-        self.match_button=self.button(side,"Match target tempo",self.match)
-        self.split_button=self.button(side,"Split at playhead",self.split)
-        self.delete_button=self.button(side,"Delete clip",self.delete)
+            group = QHBoxLayout()
+            group.addWidget(heading(label, "muted"))
+            group.addStretch()
+            field = self.make_field(name,low,high,step,decimals,suffix,tip)
+            field.setFixedWidth(100)
+            group.addWidget(field)
+            side.addLayout(group)
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(low,high)
+            slider.setToolTip(tip)
+            slider.valueChanged.connect(lambda value,n=name:self.slide_field(n,value))
+            slider.sliderReleased.connect(lambda n=name:self.change_field(n))
+            self.sliders[name]=slider
+            side.addWidget(slider)
+        side.addWidget(self.separator())
+        self.timing_button = QPushButton("＋  Precise timing")
+        self.timing_button.setObjectName("disclosure")
+        self.timing_button.setCheckable(True)
+        side.addWidget(self.timing_button)
+        timing = QWidget()
+        precise = QFormLayout(timing)
+        precise.setContentsMargins(0,0,0,0)
+        for name,label,low,high in (
+            ("start","Position",0,86400),
+            ("offset","Source start",0,86400),
+            ("duration","Source length",.00001,86400),
+        ):
+            precise.addRow(label,self.make_field(name,low,high,.05,5," s","Time in seconds. You can also drag the waveform or its edges."))
+        timing.hide()
+        self.timing_button.toggled.connect(timing.setVisible)
+        self.timing_button.toggled.connect(lambda on: self.timing_button.setText("−  Precise timing" if on else "＋  Precise timing"))
+        side.addWidget(timing)
         side.addStretch()
+        scroll.setWidget(self.inspector_content)
+        self.inspector_stack.addWidget(scroll)
+        outer.addWidget(self.inspector_stack,1)
         main.addWidget(self.inspector)
         root.addLayout(main,1)
 
-        bottom=QHBoxLayout()
-        self.status=QLabel("Drop audio files to start.")
-        self.status.setObjectName("muted")
-        self.status.setWordWrap(True)
+        self.transport = QFrame()
+        self.transport.setObjectName("transport")
+        transport = QHBoxLayout(self.transport)
+        transport.setContentsMargins(16,12,16,12)
+        transport.setSpacing(12)
+        self.play_button = self.button(transport, "Play", self.toggle_play, "accent")
+        self.play_button.setMinimumWidth(100)
+        self.play_button.setToolTip("Play / pause (Space)")
+        self.stop_button = self.button(transport, "Stop", self.stop)
+        self.clock = QLabel("00:00.00")
+        self.clock.setObjectName("clock")
+        self.clock.setMinimumWidth(120)
+        transport.addWidget(self.clock)
+        self.total_time = QLabel("/ 00:00.00")
+        self.total_time.setObjectName("duration")
+        transport.addWidget(self.total_time)
+        transport.addStretch(1)
+        transport.addWidget(heading("Master volume", "muted"))
+        volume = QSlider(Qt.Orientation.Horizontal)
+        volume.setRange(0,100)
+        volume.setValue(75)
+        volume.setFixedWidth(110)
+        volume.valueChanged.connect(lambda value:self.output.setVolume(value/100))
+        transport.addWidget(volume)
+        root.addWidget(self.transport)
+
+        bottom = QHBoxLayout()
+        self.status = heading("Drop audio files to start.", "muted")
         bottom.addWidget(self.status,1)
-        self.progress=QProgressBar()
-        self.progress.setRange(0,0); self.progress.setTextVisible(False); self.progress.setFixedWidth(100)
+        self.progress = QProgressBar()
+        self.progress.setRange(0,0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedWidth(130)
         self.progress.hide()
         bottom.addWidget(self.progress)
-        bottom.addWidget(QLabel("Zoom"))
-        self.zoom=QSlider(Qt.Orientation.Horizontal)
-        self.zoom.setRange(1,250); self.zoom.setValue(36); self.zoom.setFixedWidth(120)
-        self.zoom.valueChanged.connect(self.view.zoom)
-        bottom.addWidget(self.zoom)
-        self.button(bottom,"Fit",self.fit)
         root.addLayout(bottom)
 
-    def button(self, layout, text, slot):
+    def separator(self):
+        line = QFrame()
+        line.setObjectName("separator")
+        line.setFixedHeight(1)
+        return line
+
+    def make_field(self, name, low, high, step, decimals, suffix, tooltip):
+        box = QDoubleSpinBox()
+        box.setRange(low,high)
+        box.setDecimals(decimals)
+        box.setSingleStep(step)
+        box.setSuffix(suffix)
+        box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        box.setToolTip(tooltip)
+        box.setKeyboardTracking(False)
+        box.editingFinished.connect(lambda n=name:self.change_field(n))
+        self.fields[name]=box
+        return box
+
+    def slide_field(self, name, value):
+        if self.setting_fields or self.job:
+            return
+        self.fields[name].setValue(value)
+        if not self.sliders[name].isSliderDown():
+            self.change_field(name)
+
+    def button(self, layout, text, slot, style=None):
         button=QPushButton(text)
+        if style:
+            button.setObjectName(style)
         button.clicked.connect(slot)
         layout.addWidget(button)
         return button
 
     def install_actions(self):
-        for title,keys,callback in (
-            ("New","Ctrl+N",self.new),("Open","Ctrl+O",self.open_project),
-            ("Save","Ctrl+S",self.save),("Save as","Ctrl+Shift+S",lambda:self.save(True)),
-            ("Import","Ctrl+I",self.pick_files),("Undo","Ctrl+Z",self.undo),
-            ("Redo","Ctrl+Y",self.redo),("Play / pause","Space",self.toggle_play),
-            ("Split","Ctrl+K",self.split),("Delete","Delete",self.delete),
+        self.actions_by_name = {}
+        for title,keys,callback,menu in (
+            ("New project","Ctrl+N",self.new,self.project_menu),
+            ("Open project…","Ctrl+O",self.open_project,self.project_menu),
+            ("Save project","Ctrl+S",self.save,self.project_menu),
+            ("Save project as…","Ctrl+Shift+S",lambda:self.save(True),self.project_menu),
+            ("Audio files…","Ctrl+I",self.pick_files,self.import_menu),
+            ("Import from link…","Ctrl+L",self.pick_link,self.import_menu),
+            ("Undo","Ctrl+Z",self.undo,None),
+            ("Redo","Ctrl+Y",self.redo,None),
+            ("Play / pause","Space",self.toggle_play,None),
+            ("Split","Ctrl+K",self.split,None),
+            ("Delete","Delete",self.delete,None),
         ):
             action=QAction(title,self)
             action.setShortcut(QKeySequence(keys))
             action.triggered.connect(callback)
             self.addAction(action)
-            if title in ("New","Open","Save","Save as","Import"):
-                menu=getattr(self,"file_menu",None)
-                if menu is None:
-                    self.file_menu=menu=self.menuBar().addMenu("File")
+            if menu is not None:
                 menu.addAction(action)
-            elif title in ("Undo","Redo","Split","Delete"):
-                menu=getattr(self,"edit_menu",None)
-                if menu is None:
-                    self.edit_menu=menu=self.menuBar().addMenu("Edit")
-                menu.addAction(action)
+            self.actions_by_name[title]=action
 
     def engine_name(self):
-        return "rubberband" if self.engine.currentIndex()==0 else "atempo"
+        return self.audio_engine
+
+    def settings(self):
+        if self.job:
+            return
+        dialog = AudioSettingsDialog(self.audio_engine, self.separation_device, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            engine, device = dialog.values()
+            if engine != self.audio_engine:
+                self.audio_engine = engine
+                self.invalidate()
+                self.select(self.active_index)
+            self.separation_device = device
+            self.status.setText("Audio settings updated.")
 
     def refresh(self, selection=None):
         if selection is None:
@@ -281,7 +452,15 @@ class MainWindow(QMainWindow):
         if self.project.bpm:
             self.target.setValue(self.project.bpm)
         self.select(selection)
-        self.setWindowTitle(f"Mashups — {self.project.name}{' *' if self.dirty else ''}")
+        name = self.project.name + ("  •" if self.dirty else "")
+        self.setWindowTitle(f"Mashups — {name}")
+        self.project_name.setText(name)
+        self.project_name.setToolTip(name)
+        count = len(self.view.sources)
+        self.track_count.setText(f"{count} track" + ("s" if count != 1 else "") if count else "")
+        self.total_time.setText(f"/ {int(self.view.length//60):02d}:{self.view.length%60:05.2f}")
+        self.canvas.setCurrentWidget(self.view if count else self.empty)
+        self.inspector.setVisible(bool(count))
         self.update_controls()
 
     def update_controls(self):
@@ -293,13 +472,32 @@ class MainWindow(QMainWindow):
         self.play_button.setEnabled(has and ready)
         self.stop_button.setEnabled(has and ready)
         self.target.setEnabled(ready)
-        self.engine.setEnabled(ready)
         self.snap.setEnabled(ready)
-        self.inspector.setEnabled(ready and self.active_index>=0)
+        self.inspector.setEnabled(ready)
+        self.empty.setEnabled(ready)
+        self.undo_button.setEnabled(ready and bool(self.history))
+        self.redo_button.setEnabled(ready and bool(self.future))
+        self.split_button.setEnabled(ready and self.active_index>=0)
+        self.delete_button.setEnabled(ready and self.active_index>=0)
+        self.fit_button.setEnabled(ready and has)
+        self.zoom.setEnabled(ready and has)
+        for title, action in self.actions_by_name.items():
+            allowed = ready
+            if title=="Undo": allowed=allowed and bool(self.history)
+            elif title=="Redo": allowed=allowed and bool(self.future)
+            elif title in ("Split","Delete"): allowed=allowed and self.active_index>=0
+            elif title=="Play / pause": allowed=allowed and has
+            action.setEnabled(allowed)
         c=self.clip()
         song=session.source_song(self.project,c.source) if c else None
+        self.separate_button.setVisible(bool(song and c.source==song.path))
         self.separate_button.setEnabled(ready and song is not None and c.source==song.path)
+        self.analyze_button.setVisible(song is not None)
         self.analyze_button.setEnabled(ready and song is not None)
+        self.match_button.setEnabled(ready and bool(song and song.analysis.bpm))
+        self.fields["pitch"].setEnabled(ready and self.audio_engine == "rubberband")
+        self.sliders["pitch"].setEnabled(ready and self.audio_engine == "rubberband")
+        self.match_button.setToolTip("Adjust speed to match the project BPM." if song and song.analysis.bpm else "Detect the song's tempo first.")
 
     def clip(self):
         return self.project.clips[self.active_index] if 0<=self.active_index<len(self.project.clips) else None
@@ -309,16 +507,19 @@ class MainWindow(QMainWindow):
         self.active_index=index if 0<=index<len(self.project.clips) else -1
         self.view.selection=self.active_index
         c=self.clip()
+        self.inspector_stack.setCurrentIndex(1 if c else 0)
         self.setting_fields=True
         try:
             if c:
-                self.clip_label.setText(session.source_label(self.project,c.source))
+                label = session.source_label(self.project,c.source)
+                self.clip_label.setText(label if len(label)<=85 else label[:82]+"…")
+                self.clip_label.setToolTip(label)
                 song=session.source_song(self.project,c.source)
                 bpm=song.analysis.bpm if song else None
                 key=song.analysis.key if song else None
-                self.analysis_label.setText(f"Source: {bpm:.2f} BPM" if bpm else "BPM not analyzed")
+                self.analysis_label.setText(f"{bpm:.1f} BPM" if bpm else "Tempo not detected")
                 if key:
-                    self.analysis_label.setText(self.analysis_label.text()+f" · {key} chroma estimate")
+                    self.analysis_label.setText(self.analysis_label.text()+f"  ·  Key hint: {key}")
                 self.match_button.setEnabled(bool(bpm))
                 for name, box in self.fields.items():
                     value = session.duration_of(c,self.waves) if name=="duration" else getattr(c,name)
@@ -326,12 +527,15 @@ class MainWindow(QMainWindow):
                         box.setMaximum(max(.00001,self.waves[c.source].duration-c.offset))
                     if name=="offset":
                         box.setMaximum(max(0,self.waves[c.source].duration-.00001))
-                    box.setValue(value)
+                    shown=100/value if name=="stretch" else value
+                    box.setValue(shown)
+                    if name in self.sliders:
+                        self.sliders[name].setValue(round(shown))
             else:
                 self.clip_label.setText("Select a waveform")
                 self.analysis_label.clear()
                 for name, box in self.fields.items():
-                    box.setValue(1. if name=="stretch" else 0.)
+                    box.setValue(100. if name=="stretch" else 0.)
         finally:
             self.setting_fields=False
         self.view.viewport().update()
@@ -381,10 +585,12 @@ class MainWindow(QMainWindow):
         c=self.clip()
         if self.setting_fields or self.job or c is None:
             return
-        value=self.fields[name].value()
+        shown=self.fields[name].value()
         old=session.duration_of(c,self.waves) if name=="duration" else getattr(c,name)
-        if abs(old-value)<.000011:
+        old_shown = 100/old if name=="stretch" else old
+        if abs(old_shown-shown) <= .5 * 10 ** (-self.fields[name].decimals()) + 1e-8:
             return
+        value=100/shown if name=="stretch" else shown
         try:
             changes={name:value}
             if name=="offset" and c.duration is not None:
@@ -398,7 +604,7 @@ class MainWindow(QMainWindow):
             self.select(self.active_index)
 
     def change_target(self):
-        if not self.job and self.project.bpm!=self.target.value():
+        if not self.job and (self.project.bpm is None or abs(self.project.bpm-self.target.value())>.005):
             self.begin_edit()
             self.project.bpm=self.target.value()
             self.finish_edit()
@@ -412,7 +618,7 @@ class MainWindow(QMainWindow):
     def fit(self):
         self.view.fit()
         self.zoom.blockSignals(True)
-        self.zoom.setValue(round(self.view.pps))
+        self.zoom.setValue(round(math.log(self.view.pps)/math.log(250)*100))
         self.zoom.blockSignals(False)
 
     def match(self):
@@ -498,48 +704,59 @@ class MainWindow(QMainWindow):
                 event.acceptProposedAction()
                 self.import_paths(paths)
 
+    def pick_link(self):
+        if self.job:
+            return
+        dialog = LinkImportDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.import_link(dialog.value())
+
+    def finish_import(self, result):
+        imported,waves=result
+        new=deepcopy(self.project)
+        index=len(new.clips)
+        for song in imported.songs:
+            if not any(s.path==song.path for s in new.songs):
+                new.songs.append(song)
+        new.clips.extend(imported.clips)
+        self.replace_project(new,waves,index)
+        self.centralWidget().layout().activate()
+        self.fit()
+        self.status.setText("Audio imported. Select a clip to isolate vocals, instruments or adjust its sound.")
+
     def import_paths(self,paths):
         if self.job: return
         self.invalidate()
-        def done(result):
-            imported,waves=result
-            new=deepcopy(self.project)
-            index=len(new.clips)
-            # Canonical files already present can be added as additional clips.
-            for song in imported.songs:
-                if not any(s.path==song.path for s in new.songs):
-                    new.songs.append(song)
-            new.clips.extend(imported.clips)
-            self.replace_project(new,waves,index)
-            self.fit()
-            self.status.setText("Imported. Select a clip to separate or analyze.")
-        self.start_job("Importing audio…",lambda progress:session.import_tracks(paths,self.work,progress),done)
+        self.start_job("Importing audio…",lambda progress:session.import_tracks(paths,self.work,progress),self.finish_import)
+
+    def import_link(self,url):
+        if self.job: return
+        self.invalidate()
+        self.start_job("Importing from link…",lambda progress:session.import_link(url,self.work,progress),self.finish_import)
 
     def separate(self):
         c=self.clip()
         if not c or self.job: return
         song=session.source_song(self.project,c.source)
         if not song or c.source!=song.path: return
-        choice=QMessageBox(self)
-        choice.setWindowTitle("Demucs")
-        choice.setText("Separate the selected song into stems?")
-        two=choice.addButton("Vocals + instrumental",QMessageBox.ButtonRole.AcceptRole)
-        four=choice.addButton("Vocals, drums, bass, other",QMessageBox.ButtonRole.AcceptRole)
-        choice.addButton(QMessageBox.StandardButton.Cancel)
-        choice.exec()
-        clicked=choice.clickedButton()
-        if clicked not in (two,four): return
+        dialog=SeparationDialog(song.title,self)
+        if dialog.exec()!=QDialog.DialogCode.Accepted:
+            return
+        mode=dialog.value()
         self.invalidate()
-        project,index,device=deepcopy(self.project),self.active_index,self.device.currentText().lower()
-        use_four=clicked==four
+        project,index,device=deepcopy(self.project),self.active_index,self.separation_device
+        use_four=mode=="four"
+        keep=mode if mode in ("vocals","instrumental") else None
         cache=dict(self.waves)
         def operation(progress):
-            updated=session.separate_track(project,index,self.work,use_four,device,progress)
+            updated=session.separate_track(project,index,self.work,use_four,device,progress,keep=keep)
             return updated,session.read_waveforms(updated,cache)
         def done(result):
-            self.replace_project(*result)
-            self.status.setText("Stems ready. Mute unwanted lanes and drag clips into alignment.")
-        self.start_job("Starting Demucs…",operation,done)
+            updated,waves=result
+            # Select the first new stem instead of leaving the controls empty.
+            self.replace_project(updated,waves,min(index,len(updated.clips)-1))
+            self.status.setText("Isolation complete. Drag the new clip(s) to align them.")
+        self.start_job("Isolating audio…",operation,done)
 
     def analyze(self):
         c=self.clip()
@@ -548,7 +765,7 @@ class MainWindow(QMainWindow):
         project=deepcopy(self.project)
         def done(result):
             self.replace_project(result,{},self.active_index)
-            self.status.setText("Analysis complete. Select Match target tempo if desired.")
+            self.status.setText("Tempo detected. Use Match project tempo to synchronize speed.")
         self.start_job("Analyzing BPM/key…",lambda progress:session.analyze_song(project,source,progress),done)
 
     def invalidate(self,*args):
@@ -593,7 +810,7 @@ class MainWindow(QMainWindow):
 
     def update_play_button(self,*args):
         if hasattr(self,"play_button"):
-            self.play_button.setText("Ⅱ Pause" if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState else "▶ Play")
+            self.play_button.setText("Pause" if self.player.playbackState()==QMediaPlayer.PlaybackState.PlayingState else "Play")
 
     def toggle_play(self):
         if self.job or not self.project.clips: return
@@ -616,7 +833,7 @@ class MainWindow(QMainWindow):
             self.preview_path=result
             self.pending_play=pos
             self.player.setSource(QUrl.fromLocalFile(str(result)))
-            self.status.setText("Preview ready. Edits invalidate the cached mix.")
+            self.status.setText("Mix ready to play. Changes will refresh the preview.")
         self.start_job("Rendering playback preview…",lambda progress:render(project,str(path),engine),done)
 
     def stop(self):
@@ -643,7 +860,10 @@ class MainWindow(QMainWindow):
         self.path=path
         self.history.clear(); self.future.clear()
         self.dirty=False
-        self.refresh(-1); self.seek(0.); self.fit()
+        self.refresh(0 if project.clips else -1); self.seek(0.)
+        self.centralWidget().layout().activate()
+        self.fit()
+        self.status.setText("Select and drag clips to arrange your mix." if project.clips else "Drop audio files to start.")
 
     def open_project(self):
         if not self.confirm_discard(): return
@@ -715,8 +935,7 @@ class MainWindow(QMainWindow):
 
 def main():
     app=QApplication(sys.argv)
-    app.setStyle("Fusion")
-    app.setStyleSheet(STYLE)
+    apply_theme(app)
     window=MainWindow()
     window.show()
     return app.exec()

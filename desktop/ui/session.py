@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from desktop.audio import probe
-from desktop.downloader.downloader import import_file
+from desktop.downloader.downloader import import_file, download
 from shared.models import Analysis, Clip, Project
 
 
@@ -85,6 +85,19 @@ def import_tracks(paths, work: Path, progress):
     return result, read_waveforms(result)
 
 
+def import_link(url, work: Path, progress):
+    """Import an authorized single URL with the existing yt-dlp adapter."""
+    from urllib.parse import urlsplit
+    value = urlsplit(url.strip())
+    if value.scheme not in ("http", "https") or not value.hostname:
+        raise ValueError("Enter a valid HTTP or HTTPS media URL.")
+    progress("Downloading audio…")
+    song = download(url.strip(), work / "sources")
+    progress("Building waveform…")
+    imported = Project("Imported", songs=[song], clips=[Clip(song.path)])
+    return imported, read_waveforms(imported)
+
+
 def source_song(project, source):
     return next((s for s in project.songs if source == s.path or source in s.stems.values()), None)
 
@@ -99,17 +112,21 @@ def source_label(project, source):
     return f"{song.title} / {stem.replace('_', ' ')}"
 
 
-def separate_track(project, index, work, four, device, progress):
+def separate_track(project, index, work, four, device, progress, keep=None):
     """Replace a lane's original clips with aligned stem clips, retaining the source."""
     from desktop.analysis.stems import separate
     clip = project.clips[index]
     song = source_song(project, clip.source)
     if song is None or song.path != clip.source:
         raise ValueError("Select an original full-song clip to separate.")
-    progress(f"Demucs: separating {song.title} ({device})…")
+    progress(f"Isolating audio: {song.title}…")
     song.stems = separate(song.path, work / "stems", two_stem=not four, device=device)
     # The instrumental is the sum of drums/bass/other; never play it alongside those.
     names = ("vocals", "drums", "bass", "other") if four else ("vocals", "instrumental")
+    if keep is not None:
+        if keep not in names:
+            raise ValueError("Choose a valid stem to keep.")
+        names = (keep,)
     paths = [song.stems[name] for name in names]
     new_clips = []
     for c in project.clips:
