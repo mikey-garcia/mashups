@@ -43,37 +43,44 @@ For a **lean, pre-separated audio installation**, install only
 `requirements-ml.txt`. All the music processing happens locally; there is no
 desktop server or account required.
 
-1. Drop your local audio files onto the window, or click **Import**. Each file
-   gets a waveform lane. Source files are copied into `projects/studio/sources`
-   as canonical FLAC; originals are not changed.
-2. Select a full-song clip and click **Separate stems**. Choose vocals +
-   instrumental, or vocals/drums/bass/other. Demucs runs in a background thread.
-   CPU is the default; CUDA is for supported NVIDIA installations. The original
-   song remains in the project; its timeline clips are replaced by aligned stems.
-3. **Drag** clip bodies to position them. Drag either edge to trim, click the
-   time ruler to seek, and use **Split at playhead** (Ctrl+K) or **Delete**.
-   Use **Zoom** / **Fit** for long tracks; M and S mute or solo a lane.
-4. Click **Analyze** to calculate the selected song's estimated BPM/key/beat data.
-   Set a target BPM, then **Match target tempo** on each desired clip. Snap to
-   beat quantizes placement/trims to the target beat grid; it does not detect
-   downbeats or automatically align musical phrases. The key estimate remains
-   rudimentary. The inspector provides exact position, offset, length, gain,
-   semitone pitch shift and stretch.
-5. Click **Play** or press Space. The first preview after each edit renders
-   a temporary WAV using the same engine as export. Subsequent playback,
-   pause and seeking use the cached mix. Edits stop playback and invalidate
-   that cache. This is not a zero-latency live DSP engine.
-6. Save an editable `.mashup` project (Ctrl+S) and reopen it later; mute/solo
-   settings are persisted and honored by CLI rendering too. Ctrl+Z / Ctrl+Y
-   undo/redo edits during the current session. Use **Export MP3** to specify
-   tags, optional cover art, and the destination.
+### Quick workflow
 
-The editor uses absolute source/stem paths just like CLI projects; do not move or
-delete the project media directory if you want to reopen projects. Long import,
-analysis, separation, preview and export jobs keep the UI responsive but editing
-and closing are blocked until the job finishes. No live editing while playback
-is active. FFmpeg with Rubber Band is required for pitch shifting; select
-**Tempo only** to use FFmpeg's atempo fallback when no pitch shift is applied.
+1. **Import audio** from your computer (or drag and drop files). The Import
+   menu also includes **Import from link** (Ctrl+L) for a single HTTP(S) media URL
+   you own or have permission to download, using the existing yt-dlp adapter.
+   Imported audio is copied into `projects/studio/sources` as canonical FLAC;
+   original files are never changed.
+2. Click a waveform or track name and choose **Isolate vocals or instruments**.
+   Keep just vocals, just the instrumental, or split into two or four stems.
+   Demucs runs in the background; the original song stays in the project.
+3. **Drag** clip bodies to align them. Drag their edges to trim, click the ruler
+   to seek, and use **Split** (Ctrl+K) or **Delete**. Use **Zoom** / **Fit** for
+   long tracks. **Mute** and **Solo** audition individual tracks.
+4. The clip controls provide **Volume**, **Pitch** and **Speed** with sliders
+   and exact values. Speed is in playback percentages (100% = original speed);
+   Precise timing opens the source/position controls if needed. Use **Detect
+   tempo and key**, set a project BPM, then **Match project tempo** on clips as
+   desired. Snap to beat quantizes moves/trims to the project beat grid; it does
+   not automatically detect downbeats or align phrases. Key detection is an
+   estimate.
+5. Click **Play** or press Space. The first preview after an edit renders a
+   temporary WAV using the same engine as export. Playback, pause and seeking
+   then use the cached mix. Editing stops playback and invalidates the preview.
+6. **Save** an editable `.mashup` project (Ctrl+S); Ctrl+Z / Ctrl+Y undo and redo
+   edits in the current session. **Export MP3** lets you choose the title, artist,
+   optional additional metadata and artwork, and destination.
+
+**Settings** contains audio-processing and isolation-device options. High-quality
+processing uses FFmpeg's Rubber Band filter for independent pitch and speed;
+Compatibility mode uses the atempo fallback and only supports speed changes.
+Voice isolation defaults to CPU; NVIDIA CUDA is available for compatible
+hardware/PyTorch installations. No new dependencies are needed if the previous
+editor already runs.
+
+Project media paths follow the original CLI format (absolute paths). Keep the
+source/stem directories if you want to reopen projects. Long import, analysis,
+isolation, preview and export jobs keep the GUI responsive, but editing and
+closing are blocked until each job finishes.
 
 ## Make a mashup with the CLI
 
