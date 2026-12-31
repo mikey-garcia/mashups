@@ -1,0 +1,4 @@
+# Optional native desktop editor. Add requirements-ml.txt for local Demucs/analysis.
+-r requirements-core.txt
+PySide6-Essentials>=6.8,<7
+PySide6-Addons>=6.8,<7

@@ -54,6 +54,13 @@ class Project:
     songs: list[Song] = field(default_factory=list)
     clips: list[Clip] = field(default_factory=list)
 
+    # Optional lane-level controls; old project JSON loads with both empty.
+    muted_sources: list[str] = field(default_factory=list)
+    solo_sources: list[str] = field(default_factory=list)
+
+    def is_audible(self, source: str) -> bool:
+        return source not in self.muted_sources and (not self.solo_sources or source in self.solo_sources)
+
     def save(self, path: str | Path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(json.dumps(asdict(self), indent=2, allow_nan=False), encoding="utf-8")

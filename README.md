@@ -1,8 +1,9 @@
 # Mashups
 
 A local, purpose-built mashup pipeline with a separate private distribution server.
-The first usable interface is a CLI: two songs → vocals/instrumental → manually
-configured mix → tagged MP3. Projects are readable JSON, not a binary format.
+The native desktop editor and CLI share the same pipeline: two songs →
+vocals/instrumental → manually configured mix → tagged MP3. Projects are
+readable JSON, not a binary format.
 
 ## Install on Windows
 
@@ -28,7 +29,53 @@ For already-separated audio, install only `requirements-core.txt` and use
 `--pre-separated --skip-analysis`. This avoids all ML dependencies. `yt-dlp` is
 invoked using the active virtual environment, so it needs no separate PATH entry.
 
-## Make a mashup
+## Native desktop editor (Windows / Linux)
+
+From the repository root, with Python 3.11/3.12 and FFmpeg on PATH as above:
+
+```powershell
+python -m pip install -r requirements.txt -r requirements-gui.txt
+python -m desktop.ui
+```
+
+For a **lean, pre-separated audio installation**, install only
+`requirements-gui.txt`. Demucs and the Analyze button additionally need
+`requirements-ml.txt`. All the music processing happens locally; there is no
+desktop server or account required.
+
+1. Drop your local audio files onto the window, or click **Import**. Each file
+   gets a waveform lane. Source files are copied into `projects/studio/sources`
+   as canonical FLAC; originals are not changed.
+2. Select a full-song clip and click **Separate stems**. Choose vocals +
+   instrumental, or vocals/drums/bass/other. Demucs runs in a background thread.
+   CPU is the default; CUDA is for supported NVIDIA installations. The original
+   song remains in the project; its timeline clips are replaced by aligned stems.
+3. **Drag** clip bodies to position them. Drag either edge to trim, click the
+   time ruler to seek, and use **Split at playhead** (Ctrl+K) or **Delete**.
+   Use **Zoom** / **Fit** for long tracks; M and S mute or solo a lane.
+4. Click **Analyze** to calculate the selected song's estimated BPM/key/beat data.
+   Set a target BPM, then **Match target tempo** on each desired clip. Snap to
+   beat quantizes placement/trims to the target beat grid; it does not detect
+   downbeats or automatically align musical phrases. The key estimate remains
+   rudimentary. The inspector provides exact position, offset, length, gain,
+   semitone pitch shift and stretch.
+5. Click **Play** or press Space. The first preview after each edit renders
+   a temporary WAV using the same engine as export. Subsequent playback,
+   pause and seeking use the cached mix. Edits stop playback and invalidate
+   that cache. This is not a zero-latency live DSP engine.
+6. Save an editable `.mashup` project (Ctrl+S) and reopen it later; mute/solo
+   settings are persisted and honored by CLI rendering too. Ctrl+Z / Ctrl+Y
+   undo/redo edits during the current session. Use **Export MP3** to specify
+   tags, optional cover art, and the destination.
+
+The editor uses absolute source/stem paths just like CLI projects; do not move or
+delete the project media directory if you want to reopen projects. Long import,
+analysis, separation, preview and export jobs keep the UI responsive but editing
+and closing are blocked until the job finishes. No live editing while playback
+is active. FFmpeg with Rubber Band is required for pitch shifting; select
+**Tempo only** to use FFmpeg's atempo fallback when no pitch shift is applied.
+
+## Make a mashup with the CLI
 
 ```powershell
 python -m desktop.cli mash `
@@ -142,10 +189,9 @@ important local checks.
 
 The analysis key field is currently only the strongest average chroma pitch class;
 it does not reliably determine tonic or major/minor. BPM/beat estimates may need
-manual correction. Downbeat detection, Auto Sync, playback, waveforms, desktop UI,
-undo/redo, music section detection, FLAC publishing and CLI upload are still future
-work. The next milestone is listening to a real two-song export, then playback and
-a basic timeline over this pipeline.
+manual correction. Downbeat detection, full Auto Sync, live DSP, music section detection, FLAC
+publishing and CLI upload are still future work. The native editor currently
+provides manual alignment, cached-render playback, and individual tempo matching.
 
 ## Private server (separate installation)
 

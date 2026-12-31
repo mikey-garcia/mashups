@@ -4,7 +4,7 @@ from desktop.audio import ffmpeg, probe, run
 from shared.models import Project, Clip
 
 
-def _render_clip(c: Clip, dst: Path, engine="rubberband"):
+def _render_clip(c: Clip, dst: Path, engine="rubberband", audible=True):
     c.validate()
     info = probe(c.source)
     remaining = info["duration"] - c.offset
@@ -22,7 +22,7 @@ def _render_clip(c: Clip, dst: Path, engine="rubberband"):
             filters.append(f"atempo={1 / c.stretch}")
     samples = round(duration * c.stretch * 48000)
     filters += [f"apad=whole_len={samples}", f"atrim=end_sample={samples}",
-                "asetpts=PTS-STARTPTS", f"volume={c.gain_db}dB",
+                "asetpts=PTS-STARTPTS", (f"volume={c.gain_db}dB" if audible else "volume=0"),
                 f"adelay={round(c.start * 48000)}S:all=1"]
     ffmpeg(["-i", Path(c.source).resolve(), "-map", "0:a:0", "-af", ",".join(filters),
             "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le", dst])
@@ -46,7 +46,7 @@ def render(project: Project, output: str, engine="rubberband") -> Path:
         inputs = []
         for i, clip in enumerate(project.clips):
             p = Path(td) / f"{i}.wav"
-            _render_clip(clip, p, engine)
+            _render_clip(clip, p, engine, project.is_audible(clip.source))
             inputs += ["-i", p]
         staged = Path(td) / "mix.wav"
         # Float intermediates preserve peaks until the final limiter; no auto makeup gain.
