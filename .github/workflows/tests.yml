@@ -24,4 +24,4 @@ jobs:
           python-version: '3.12'
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg libegl1 libgl1 libpulse0
       - run: python -m pip install -r requirements-gui.txt -r server/requirements.txt pytest
-      - run: python -m pytest -q tests/test_editor.py
+      - run: python -m pytest -q tests/test_editor.py tests/test_discovery.py

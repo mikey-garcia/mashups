@@ -43,6 +43,31 @@ For a **lean, pre-separated audio installation**, install only
 `requirements-ml.txt`. All the music processing happens locally; there is no
 desktop server or account required.
 
+### Discover, download queue and library
+
+- **Discover** searches YouTube metadata without downloading audio. Choose a
+  genre, add a decade or search term, or use **Random** for a new combination.
+  Results include thumbnails and available uploader, duration and view counts.
+  **Preview** opens the official YouTube page; **Explore uploader** searches
+  that uploader. Decades are search terms, not verified release dates.
+  BPM/key appear when you analyze a matching local track.
+- **＋ Queue** adds one video to the persistent download queue. Check the
+  sources you have permission to download (or select all permitted sources),
+  or attach an existing local audio file. Choose BPM/key analysis and optional
+  Demucs isolation, then click **Download selected**. Errors remain queued
+  for retry; successfully downloaded audio and completed analysis are reused.
+  Stop requests take effect after the current operation.
+- **Library** collects local audio, metadata and stems across sessions.
+  Filter or sort, preview local files, analyze/isolate as needed, and drag a
+  track or stem onto **Studio**, or use **＋ Add to Studio**.
+
+The queue, local metadata and cached search results live in
+`projects/studio/catalog.sqlite`; thumbnails are cached under
+`projects/studio/thumbnails`. Permissions are confirmed per checkout, not
+stored. Search results are cached for one day; **Refresh** bypasses the cache.
+No API key or additional dependencies are necessary. Analysis and isolation
+still require the optional ML dependencies.
+
 ### Quick workflow
 
 1. **Import audio** from your computer (or drag and drop files). The Import

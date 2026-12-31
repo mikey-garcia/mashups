@@ -18,6 +18,20 @@ QWidget#inspectorContent, QWidget#inspectorViewport, QScrollArea#inspectorScroll
 QFrame#timelineShell { background:#15181d; border:1px solid #262b34; border-radius:12px; }
 QFrame#separator { background:#30353e; min-height:1px; max-height:1px; border:0; }
 QFrame#emptyCard { background:#191d24; border:1px solid #2b3039; border-radius:16px; }
+QPushButton#navTab { background:transparent; border-color:transparent; color:#aab4c1; padding:7px 17px; }
+QPushButton#navTab:checked { background:#39302a; color:#f5b27d; border-color:#644b37; font-weight:700; }
+QPushButton#navTab:hover { background:#282d35; color:#f2f3f6; }
+QPushButton#genre { padding:4px 9px; min-height:20px; border-radius:6px; font-size:12px; font-weight:500; }
+QPushButton#genre:checked { background:#443328; color:#ffd1ad; border-color:#9b643f; }
+QFrame#videoCard { background:#191d24; border:1px solid #303743; border-radius:8px; }
+QWidget#mediaResults { background:#101216; }
+QLabel#videoTitle { color:#edf0f5; font-size:14px; font-weight:650; }
+QTreeWidget { background:#14181e; alternate-background-color:#1a1f26; border:1px solid #303743; border-radius:7px; color:#e5eaf0; }
+QTreeWidget::item { min-height:35px; padding:5px; border-bottom:1px solid #252c35; }
+QTreeWidget::item:selected { background:#3e3027; color:#ffceaa; }
+QTreeWidget::indicator { width:16px; height:16px; border:1px solid #778393; border-radius:3px; background:#111419; }
+QTreeWidget::indicator:checked { background:#f2a15f; border:1px solid #f2a15f; }
+QHeaderView::section { background:#242a34; color:#aeb9c8; padding:9px; border:0; border-right:1px solid #363e4a; }
 QLabel#brand { color:#f7f1e9; font-weight:750; font-size:20px; letter-spacing:1px; }
 QLabel#projectName { color:#9ea6b2; font-size:13px; }
 QLabel#heading { color:#f0f2f6; font-size:17px; font-weight:650; }

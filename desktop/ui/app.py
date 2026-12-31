@@ -21,7 +21,9 @@ from desktop.editor.timeline import Timeline
 from desktop.publisher.publisher import publish
 from desktop.ui import session
 from desktop.ui.timeline_view import TimelineView
-from shared.models import Project
+from shared.models import Project, Clip
+from desktop.ui.media import MediaWorkspace, StudioTab, MIME
+import json
 
 
 from desktop.ui.theme import STYLE, apply_theme, CheckBox
@@ -143,14 +145,49 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(16, 14, 16, 12)
         root.setSpacing(12)
 
+        navigation = QFrame()
+        navigation.setObjectName("header")
+        nav = QHBoxLayout(navigation)
+        nav.setContentsMargins(16,9,16,9)
+        nav.setSpacing(8)
+        brand = QLabel("MASHUPS")
+        brand.setObjectName("brand")
+        nav.addWidget(brand)
+        nav.addSpacing(22)
+        self.nav_buttons = {}
+        for name in ("Studio","Discover","Library","Download queue"):
+            tab = StudioTab(name) if name=="Studio" else QPushButton(name)
+            tab.setObjectName("navTab")
+            tab.setCheckable(True)
+            tab.clicked.connect(lambda checked,n=name:self.show_page(n))
+            self.nav_buttons[name]=tab
+            nav.addWidget(tab)
+        nav.addStretch()
+        root.addWidget(navigation)
+        self.pages = QStackedWidget()
+        root.addWidget(self.pages,1)
+        self.studio_page = QWidget()
+        self.pages.addWidget(self.studio_page)
+        self.media = MediaWorkspace(self.work,self.player.pause,lambda:self.separation_device,self)
+        self.pages.addWidget(self.media.discover)
+        self.pages.addWidget(self.media.library)
+        self.pages.addWidget(self.media.queue)
+        self.page_widgets = {"Studio":self.studio_page,"Discover":self.media.discover,
+                             "Library":self.media.library,"Download queue":self.media.queue}
+        self.media.queue_count.connect(self.update_queue_count)
+        self.media.studio_import.connect(self.add_library_song)
+        self.nav_buttons["Studio"].dropped.connect(self.media.send_to_studio)
+        self.update_queue_count(len(self.media.catalog.queue_entries()))
+        self.nav_buttons["Studio"].setChecked(True)
+        root = QVBoxLayout(self.studio_page)
+        root.setContentsMargins(0,0,0,0)
+        root.setSpacing(10)
+
         self.tools = QFrame()
         self.tools.setObjectName("header")
         top = QHBoxLayout(self.tools)
         top.setContentsMargins(16, 12, 16, 12)
         top.setSpacing(9)
-        brand = QLabel("MASHUPS")
-        brand.setObjectName("brand")
-        top.addWidget(brand)
         self.project_name = QLabel()
         self.project_name.setObjectName("projectName")
         self.project_name.setTextFormat(Qt.TextFormat.PlainText)
@@ -372,6 +409,30 @@ class MainWindow(QMainWindow):
         bottom.addWidget(self.progress)
         root.addLayout(bottom)
 
+    def update_queue_count(self,count):
+        self.nav_buttons["Download queue"].setText(f"Download queue ({count})" if count else "Download queue")
+
+    def show_page(self,name):
+        self.pages.setCurrentWidget(self.page_widgets[name])
+        for key,tab in self.nav_buttons.items():
+            tab.setChecked(key==name)
+        if name=="Studio":
+            self.media.library.stop()
+            self.view.refresh()
+        else:
+            self.player.pause()
+            self.media.refresh()
+        self.update_controls()
+
+    def add_library_song(self,song,path):
+        if self.job:
+            QMessageBox.information(self,"Studio busy","Wait for the current Studio operation to finish.")
+            return
+        self.show_page("Studio")
+        self.invalidate()
+        imported=Project("Imported",songs=[deepcopy(song)],clips=[Clip(path)])
+        self.start_job("Loading library audio…",lambda progress:(imported,session.read_waveforms(imported,self.waves)),self.finish_import)
+
     def separator(self):
         line = QFrame()
         line.setObjectName("separator")
@@ -482,7 +543,7 @@ class MainWindow(QMainWindow):
         self.fit_button.setEnabled(ready and has)
         self.zoom.setEnabled(ready and has)
         for title, action in self.actions_by_name.items():
-            allowed = ready
+            allowed = ready and self.pages.currentWidget() is self.studio_page
             if title=="Undo": allowed=allowed and bool(self.history)
             elif title=="Redo": allowed=allowed and bool(self.future)
             elif title in ("Split","Delete"): allowed=allowed and self.active_index>=0
@@ -694,14 +755,25 @@ class MainWindow(QMainWindow):
         if paths: self.import_paths(paths)
 
     def dragEnterEvent(self,event):
-        if not self.job and event.mimeData().hasUrls() and all(u.isLocalFile() for u in event.mimeData().urls()):
+        if not self.job and (event.mimeData().hasFormat(MIME) or
+                             (event.mimeData().hasUrls() and all(u.isLocalFile() for u in event.mimeData().urls()))):
             event.acceptProposedAction()
 
     def dropEvent(self,event):
-        if not self.job and event.mimeData().hasUrls():
+        if self.job:
+            return
+        if event.mimeData().hasFormat(MIME):
+            try:
+                value=json.loads(bytes(event.mimeData().data(MIME)))
+                self.media.send_to_studio(str(value["id"]),str(value["role"]))
+                event.acceptProposedAction()
+            except (ValueError,KeyError,TypeError):
+                event.ignore()
+        elif event.mimeData().hasUrls():
             paths=[u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
             if paths:
                 event.acceptProposedAction()
+                self.show_page("Studio")
                 self.import_paths(paths)
 
     def pick_link(self):
@@ -716,11 +788,17 @@ class MainWindow(QMainWindow):
         new=deepcopy(self.project)
         index=len(new.clips)
         for song in imported.songs:
-            if not any(s.path==song.path for s in new.songs):
+            existing=next((s for s in new.songs if s.path==song.path),None)
+            if existing is None:
                 new.songs.append(song)
+            else:
+                existing.stems.update(song.stems)
+                if song.analysis.bpm:
+                    existing.analysis=song.analysis
         new.clips.extend(imported.clips)
         self.replace_project(new,waves,index)
-        self.centralWidget().layout().activate()
+        self.media.register_songs(imported.songs)
+        self.studio_page.layout().activate()
         self.fit()
         self.status.setText("Audio imported. Select a clip to isolate vocals, instruments or adjust its sound.")
 
@@ -755,6 +833,7 @@ class MainWindow(QMainWindow):
             updated,waves=result
             # Select the first new stem instead of leaving the controls empty.
             self.replace_project(updated,waves,min(index,len(updated.clips)-1))
+            self.media.register_songs(updated.songs)
             self.status.setText("Isolation complete. Drag the new clip(s) to align them.")
         self.start_job("Isolating audio…",operation,done)
 
@@ -765,6 +844,7 @@ class MainWindow(QMainWindow):
         project=deepcopy(self.project)
         def done(result):
             self.replace_project(result,{},self.active_index)
+            self.media.register_songs(result.songs)
             self.status.setText("Tempo detected. Use Match project tempo to synchronize speed.")
         self.start_job("Analyzing BPM/key…",lambda progress:session.analyze_song(project,source,progress),done)
 
@@ -857,11 +937,12 @@ class MainWindow(QMainWindow):
         self.invalidate()
         self.project=project
         self.waves=waves
+        self.media.register_songs(project.songs)
         self.path=path
         self.history.clear(); self.future.clear()
         self.dirty=False
         self.refresh(0 if project.clips else -1); self.seek(0.)
-        self.centralWidget().layout().activate()
+        self.studio_page.layout().activate()
         self.fit()
         self.status.setText("Select and drag clips to arrange your mix." if project.clips else "Drop audio files to start.")
 
@@ -922,11 +1003,15 @@ class MainWindow(QMainWindow):
                        lambda result:self.status.setText(f"Exported {result}"))
 
     def closeEvent(self,event):
-        if self.job:
+        if self.media.busy:
+            QMessageBox.information(self,"Background operation","Wait for the current discovery or library operation to finish. You can stop a checkout from the Download queue.")
+            event.ignore()
+        elif self.job:
             self.status.setText("Wait for the current background operation to finish before closing.")
             event.ignore()
         elif self.confirm_discard():
             self.invalidate()
+            self.media.library.stop()
             self.temp.cleanup()
             event.accept()
         else:
